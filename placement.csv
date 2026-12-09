@@ -1,0 +1,44 @@
+d,K,circuit,reps,qubits,params,reachable,controllable,total
+2,2,"proposed (star, expose + align)",1,4,48,25,22,25
+2,2,"proposed (star, expose + align)",2,4,72,25,25,25
+2,2,"proposed (star, expose + align)",4,4,120,25,25,25
+2,2,"no expose/align (star, no closing rotation)",1,4,24,3,3,25
+2,2,path,1,4,48,9,9,25
+2,2,leaf readout,1,4,48,9,9,25
+2,2,product state in,1,4,48,25,12,25
+2,2,"CNOT ring, no closing rotation",1,4,24,15,14,25
+2,2,CNOT ring + closing rotation,1,4,48,25,25,25
+2,3,"proposed (star, expose + align)",1,6,72,49,32,49
+2,3,"proposed (star, expose + align)",2,6,108,49,49,49
+2,3,"proposed (star, expose + align)",4,6,180,49,49,49
+2,3,"no expose/align (star, no closing rotation)",1,6,36,3,3,49
+2,3,path,1,6,72,9,9,49
+2,3,leaf readout,1,6,72,9,9,49
+2,3,product state in,1,6,72,49,16,49
+2,3,"CNOT ring, no closing rotation",1,6,36,35,22,49
+2,3,CNOT ring + closing rotation,1,6,72,49,39,49
+3,2,"proposed (star, expose + align)",1,6,72,125,32,125
+3,2,"proposed (star, expose + align)",2,6,108,125,56,125
+3,2,"proposed (star, expose + align)",4,6,180,125,104,125
+3,2,"no expose/align (star, no closing rotation)",1,6,36,3,3,125
+3,2,path,1,6,72,9,9,125
+3,2,leaf readout,1,6,72,9,9,125
+3,2,product state in,1,6,72,125,16,125
+3,2,"CNOT ring, no closing rotation",1,6,36,75,22,125
+3,2,CNOT ring + closing rotation,1,6,72,125,39,125
+2,4,"proposed (star, expose + align)",1,8,96,81,42,81
+2,4,"no expose/align (star, no closing rotation)",1,8,48,3,3,81
+2,4,path,1,8,96,9,9,81
+2,4,leaf readout,1,8,96,9,9,81
+2,4,product state in,1,8,96,81,20,81
+2,4,"CNOT ring, no closing rotation",1,8,48,63,30,81
+2,4,CNOT ring + closing rotation,1,8,96,81,51,81
+2,2,universal blocks,1,4,510,25,25,25
+2,3,"re-upload ancilla, lean, closing rotation=False",1,2,42,49,29,49
+2,3,"re-upload ancilla, lean, closing rotation=False",2,2,84,49,45,49
+2,3,"re-upload ancilla, lean, closing rotation=True",1,2,84,49,38,49
+2,3,"re-upload ancilla, lean, closing rotation=True",2,2,126,49,45,49
+2,3,"re-upload perfeat, lean, closing rotation=False",1,2,24,35,15,49
+2,3,"re-upload perfeat, lean, closing rotation=False",2,2,48,49,28,49
+2,3,"re-upload perfeat, lean, closing rotation=True",1,2,48,49,26,49
+2,3,"re-upload perfeat, lean, closing rotation=True",2,2,72,49,35,49
