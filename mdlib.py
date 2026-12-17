@@ -12,7 +12,8 @@ import json, hashlib, itertools, time, functools, pathlib, traceback
 import numpy as np, pandas as pd
 import jax, jax.numpy as jnp
 from jax.flatten_util import ravel_pytree
-jax.config.update("jax_enable_x64", True)
+FP32 = os.environ.get("MDLIB_FP32") == "1"                          # nb15: run the whole engine in single precision (float32 / complex64)
+jax.config.update("jax_enable_x64", not FP32)
 
 VERSION = 1          # bump when a change in this file invalidates cached cells
 
@@ -21,7 +22,7 @@ DEFAULT = dict(
     T=6,             # series 'same circuit': T encodings in total, so target degree K = T/d. Set T=None to use K
     K=None,          # series 'same degree': target degree per feature (used if T is None)
     extra=0,         # encodings per feature beyond the target degree
-    arch="ancilla",  # serial | ancilla | ancilla2 | shared2 | perfeat | perfeat_anc | perfeat_par2 | single (one layer, d*E qubits) | mlp | linfourier
+    arch="ancilla",  # serial | ancilla | ancilla2 | shared2 | perfeat | perfeat_anc | perfeat_anc1 | ancilla3 | perfeat_par2 | single (one layer, d*E qubits) | mlp | linfourier
     order="alt",     # alt (x1x2x1x2) | block (x1x1x2x2) | mirror (x1x2x2x1) | repN | random   (sequential archs only)
     block="su",      # su (universal SU(2^n)) | lean (Rot + CNOT ring)
     reps=1,          # repetitions inside a lean block
@@ -29,7 +30,7 @@ DEFAULT = dict(
     enc="unary",     # unary | ternary | trainable (own weight per gate) | dense (each gate gets a trainable w.x)
     readout="z0",    # z0 | zmean | z1 (second qubit) | zlearn (trainable weights on all Z) | parity
     out="scale",     # scale (trainable scale + bias) | fixed
-    init="haar",     # haar | small (near identity, sd 0.1) | gauss1 (around identity, sd 1)
+    init="haar",     # haar | small (near identity, sd 0.1) | gauss1 (around identity, sd 1) | smallmid:eps | noflip:eps (universal blocks; see Circ.init)
     target="dense",  # see make_target
     noise=0.0,       # label noise, sd relative to the target sd
     sampling="exact",# exact (tensor grid, or 4096 uniform points if larger) | random
@@ -47,6 +48,9 @@ DEFAULT.update(
     ent="cnot",      # lean blocks: cnot (ring) | star (CZ from qubit 0 to all) | path (CZ chain 0-1-2-...)
     post=False,      # lean blocks: extra rotation layer after the entangler ('Expose' at the readout, 'Align' at the encoder)
     ent_first=True,  # lean blocks: entangler also before the first encoding? False = product state enters the encoder
+    zz="none",       # entangling feature map (perfeat, perfeat_anc): each layer also gets RXX(x_i +- x_j) on every pair of encoding qubits;
+                     # RXX commutes with the RX encodings (= ZZ on an RZ-encoded circuit). sum | diff | alt (sign alternates by layer) | both.
+                     # A layer then raises each feature's degree by 1+(d-1) (both: 1+2(d-1)), so there are E/that many layers: same spectrum box.
 )
 CORE = list(DEFAULT)
 # ------------------------------------------------------------------ circuits
@@ -65,28 +69,46 @@ class Circ:
             if E % r: raise ValueError("rep length must divide the encodings per feature")
             seq = [j for _ in range(E//r) for j in range(d) for _ in range(r)]
         elif c["order"] == "mirror": seq = [j for e in range(E) for j in (range(d) if e % 2 == 0 else reversed(range(d)))]
+        elif c["order"].startswith("seq:"):                       # explicit order, features 1-based: seq:11212122 (nb14)
+            seq = [int(ch)-1 for ch in c["order"][4:]]
+            if sorted(seq) != sorted(list(range(d))*E): raise ValueError(f"order {c['order']} must use each of the {d} features exactly {E} times")
         else: seq = list(np.random.default_rng(12345).permutation(list(range(d))*E))
-        if arch in ("serial", "ancilla", "ancilla2"):
-            s.n = {"serial": 1, "ancilla": 2, "ancilla2": 3}[arch]; lay = [[(0, j)] for j in seq]
+        if arch in ("serial", "ancilla", "ancilla2", "ancilla3"):
+            s.n = {"serial": 1, "ancilla": 2, "ancilla2": 3, "ancilla3": 4}[arch]; lay = [[(0, j)] for j in seq]
         elif arch == "shared2":
             if len(seq) % 2: raise ValueError("shared2 needs an even number of encodings")
             s.n = 2; lay = [[(0, seq[i]), (1, seq[i+1])] for i in range(0, len(seq), 2)]
         elif arch == "single": s.n = d*E; lay = [[(q, q % d) for q in range(d*E)]]     # one encoding layer, every encoding on its own qubit
         elif arch == "perfeat": s.n = d; lay = [[(j, j) for j in range(d)] for _ in range(E)]
         elif arch == "perfeat_anc": s.n = 2*d; lay = [[(j, j) for j in range(d)] for _ in range(E)]
+        elif arch == "perfeat_anc1": s.n = d+1; lay = [[(j, j) for j in range(d)] for _ in range(E)]     # nb19: one encoded qubit per feature + one shared ancilla (universal blocks up to d=3)
         elif arch == "perfeat_par2":
             if E % 2: raise ValueError("perfeat_par2 needs an even E")
             s.n = 2*d; lay = [[(2*j+k, j) for j in range(d) for k in (0, 1)] for _ in range(E//2)]
         else: raise ValueError(arch)
+        zz = c.get("zz", "none")
+        if zz != "none":
+            if arch not in ("perfeat", "perfeat_anc") or c["enc"] == "ternary": raise ValueError("zz needs perfeat or perfeat_anc and no ternary encoding")
+            if d < 2: raise ValueError("zz needs d >= 2")
+            npf = 1+(d-1)*(2 if zz == "both" else 1)
+            if E % npf: raise ValueError(f"zz={zz}: encodings per feature must be a multiple of {npf}")
+            lay = lay[:E//npf]
+            for l in range(len(lay)):
+                sg = {"sum": [1], "diff": [-1], "alt": [1 if l % 2 == 0 else -1], "both": [1, -1]}[zz]
+                lay[l] = lay[l] + [("pair", (i, j), sv) for i in range(d) for j in range(i+1, d) for sv in sg]
         if c["block"] == "su" and s.n > 4: raise ValueError("universal blocks only up to 4 qubits")
         if s.n > 8: raise ValueError("more than 8 qubits")
         s.L, s.G = len(lay), len(lay[0]); s.N = 2**s.n
         A = np.zeros((s.L, s.G, d)); q = np.zeros((s.L, s.G), int); cnt = np.zeros(d, int)
-        for l, gs in enumerate(lay):
-            for g, (qq, j) in enumerate(gs):
-                q[l, g] = qq; A[l, g, j] = 3.0**cnt[j] if c["enc"] == "ternary" else 1.0; cnt[j] += 1
-        s.A, s.q, s.c = A, q, c
         s.bits = np.array(list(itertools.product([1., -1.], repeat=s.n)))        # (N, n) Z eigenvalues
+        S = np.zeros((s.L, s.G, s.N))                                             # eigenvalues of each encoding generator (in the H frame)
+        for l, gs in enumerate(lay):
+            for g, e in enumerate(gs):
+                if e[0] == "pair":
+                    (i, j), sv = e[1], e[2]; q[l, g] = i; A[l, g, i] = 1.; A[l, g, j] = sv; S[l, g] = s.bits[:, i]*s.bits[:, j]
+                else:
+                    qq, j = e; q[l, g] = qq; A[l, g, j] = 3.0**cnt[j] if c["enc"] == "ternary" else 1.0; cnt[j] += 1; S[l, g] = s.bits[:, qq]
+        s.A, s.q, s.S, s.c = A, q, S, c
         s.par = s.bits.prod(1)
         H = np.array([[1, 1], [1, -1]])/np.sqrt(2); s.H = functools.reduce(np.kron, [H]*s.n).astype(complex)
         s.gens = pauli_basis(s.n) if c["block"] == "su" else None                # (4^n-1, N, N)
@@ -94,7 +116,22 @@ class Circ:
     # --- parameters
     def init(s, rng, kind=None):
         c = s.c; kind = kind or c["init"]; nb = s.L+1; p, aux = {}, {}
-        if c["block"] == "su":
+        name, _, arg = kind.partition(":")
+        if name in ("smallmid", "noflip"):
+            # middle blocks near no-flip (ICML paper, Section 'Starting near no-flip'); end blocks Haar. Blocks act in the frame
+            # where every encoding is diagonal after conjugation by H (see raw), so B = H D H with D diagonal commutes with all encodings.
+            #   smallmid:eps  middle block = exp(-i eps/2 v.P), v a random unit vector over the Pauli words (rotation by about eps)
+            #   noflip:eps    middle block = H diag(e^{i phi}) H, phi uniform, tilted by exp(-i eps/2 v.P)
+            if c["block"] != "su": raise ValueError("smallmid / noflip starts need universal blocks")
+            eps = float(arg) if arg else (.1 if name == "smallmid" else .1); P = 4**s.n-1; gens = s.gens
+            def tilt():
+                v = rng.normal(size=P); v /= np.linalg.norm(v); return np.asarray(expm_fixed(jnp.asarray(-0.5j*eps*np.tensordot(v, gens, axes=1))))
+            base = [haar(s.N, rng)]
+            for _ in range(nb-2):
+                if name == "smallmid": base.append(tilt())
+                else: D = np.diag(np.exp(1j*rng.uniform(0, 2*np.pi, s.N))); base.append(tilt() @ (s.H @ D @ s.H))
+            base.append(haar(s.N, rng)); aux["base"] = np.stack(base); p["th"] = np.zeros((nb, P))
+        elif c["block"] == "su":
             P = 4**s.n-1
             if kind == "haar": aux["base"] = np.stack([haar(s.N, rng) for _ in range(nb)]); p["th"] = np.zeros((nb, P))
             else:
@@ -131,8 +168,7 @@ class Circ:
         A = jnp.asarray(s.A)
         if s.c["enc"] == "trainable": A = A*p["a"][..., None]
         if s.c["enc"] == "dense": A = p["a"]
-        sb = jnp.asarray(s.bits)[:, s.q]                          # (N, L, G)
-        Lb = jnp.transpose(sb, (1, 2, 0))                         # (L, G, N)
+        Lb = jnp.asarray(s.S)                                     # (L, G, N)
         st0 = jnp.broadcast_to(first, (X.shape[0], s.N))
         def step(st, z):
             a, b, W = z
@@ -424,6 +460,7 @@ def check(c):
     """None if the cell is valid, else the reason."""
     try:
         make_model(c); train_x(c)
+        if c["init"].partition(":")[0] in ("smallmid", "noflip") and (c["block"] != "su" or c["arch"] in ("mlp", "linfourier")): raise ValueError("smallmid / noflip starts need universal blocks")
         if is_fourier(c["target"]): fourier_target(c["target"], degree(c), c["d"], np.random.default_rng(0))
         elif c["target"].startswith("teacher:"): Circ(dict(c, arch=c["target"].split(":")[1]))
         if c["arch"] in ("mlp", "linfourier") and c["opt"] == "lm": pass
@@ -467,18 +504,33 @@ def run_cell(c):
                 o.update({k+"_end": v for k, v in jac_stats(model, p, ax, jnp.asarray(Xd), yd).items()})
         recs.append(o)
     return dict(id=cell_id(c), version=VERSION, config={k: c[k] for k in CORE}, derived=dict(K=K, E=E, n_coeff=(2*K+1)**d, n_params=int(P), n_qubits=model.n, n_layers=model.L, n_train=len(X), seconds=time.time()-t0), runs=recs)
-def run_cells(cells, root="results", tag="misc", verbose=True):
+RESULTS = "results"                                   # where run_cells writes; use_folder("nb8") -> results/nb8
+def use_folder(name):
+    """write new cells to results/<name>. Cached cells are still found anywhere under results/; a cell found elsewhere is copied in,
+    so results/<name> alone holds everything the notebook used (zip just that folder)."""
+    global RESULTS; RESULTS = str(pathlib.Path("results")/name); pathlib.Path(RESULTS).mkdir(parents=True, exist_ok=True); print("writing to", RESULTS)
+def _all_files(root=None):
+    """json files of every cell: root itself if given, else results/ and all its subfolders (one file per cell id, the write folder first)."""
+    if root is not None: return sorted(pathlib.Path(root).glob("*.json"))
+    seen = {}; base = pathlib.Path("results")
+    for d in [pathlib.Path(RESULTS), base] + sorted(p for p in base.glob("*") if p.is_dir()):
+        for f in sorted(d.glob("*.json")): seen.setdefault(f.stem, f)
+    return list(seen.values())
+def run_cells(cells, root=None, tag="misc", verbose=True):
     """run all cells that are not cached yet. Invalid combinations are skipped; a failing cell is logged and skipped."""
-    root = pathlib.Path(root); root.mkdir(exist_ok=True); seen = set(); todo = []; skipped = []
+    root = pathlib.Path(root or RESULTS); root.mkdir(parents=True, exist_ok=True); seen = set(); todo = []; skipped = []
+    known = {f.stem: f for f in _all_files()}
     for c in cells:
         i = cell_id(c)
         if i in seen: continue
         seen.add(i); why = check(c)
         if why: skipped.append(why); continue
         fn = root/f"{i}.json"
-        if fn.exists():
-            r = json.loads(fn.read_text())
-            if tag not in r["tags"]: r["tags"].append(tag); _write(fn, r)
+        if fn.exists() or i in known:
+            r = json.loads((fn if fn.exists() else known[i]).read_text())
+            if tag not in r["tags"] or not fn.exists():
+                if tag not in r["tags"]: r["tags"].append(tag)
+                _write(fn, r)
         else: todo.append((c, fn))
     if verbose: print(f"[{tag}] {len(seen)} cells: {len(seen)-len(todo)-len(skipped)} cached, {len(todo)} to run, {len(skipped)} invalid ({'; '.join(sorted(set(skipped))[:3])})")
     t0 = time.time()
@@ -499,10 +551,10 @@ def grid(**axes):
     """grid(d=[1,2], arch=['serial','ancilla'], T=6) -> list of cells (full product)."""
     ks = list(axes); vs = [v if isinstance(v, list) else [v] for v in axes.values()]
     return [cell(**dict(zip(ks, t))) for t in itertools.product(*vs)]
-def load(root="results", tag=None, best_lr=True):
+def load(root=None, tag=None, best_lr=True):
     """one row per run. best_lr=True keeps, per cell, the learning rate with the lowest median training loss."""
     rows = []
-    for fn in sorted(pathlib.Path(root).glob("*.json")):
+    for fn in _all_files(root):
         r = json.loads(fn.read_text())
         if r["version"] != VERSION or (tag and tag not in r["tags"]): continue
         c = {**DEFAULT, **r["config"]}; c.pop("lrs"); c.pop("K")
