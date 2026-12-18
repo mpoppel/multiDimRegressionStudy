@@ -1,0 +1,217 @@
+{
+ "suite_id": 353,
+ "name": "OpenML-CTR23 - A curated tabular regression benchmarking suite",
+ "fetched": "2026-12-18",
+ "tasks": [
+  {
+   "task_id": 361234,
+   "data_id": 44956,
+   "target": "rings",
+   "name": "abalone"
+  },
+  {
+   "task_id": 361235,
+   "data_id": 44957,
+   "target": "sound_pressure",
+   "name": "airfoil_self_noise"
+  },
+  {
+   "task_id": 361236,
+   "data_id": 44958,
+   "target": "verification.time",
+   "name": "auction_verification"
+  },
+  {
+   "task_id": 361237,
+   "data_id": 44959,
+   "target": "strength",
+   "name": "concrete_compressive_strength"
+  },
+  {
+   "task_id": 361241,
+   "data_id": 44963,
+   "target": "RMSD",
+   "name": "physiochemical_protein"
+  },
+  {
+   "task_id": 361242,
+   "data_id": 44964,
+   "target": "critical_temp",
+   "name": "superconductivity"
+  },
+  {
+   "task_id": 361243,
+   "data_id": 44965,
+   "target": "latitude",
+   "name": "geographical_origin_of_music"
+  },
+  {
+   "task_id": 361244,
+   "data_id": 44966,
+   "target": "c_class_flares",
+   "name": "solar_flare"
+  },
+  {
+   "task_id": 361247,
+   "data_id": 44969,
+   "target": "gt_compressor_decay_state_coefficient",
+   "name": "naval_propulsion_plant"
+  },
+  {
+   "task_id": 361249,
+   "data_id": 44971,
+   "target": "quality",
+   "name": "white_wine"
+  },
+  {
+   "task_id": 361250,
+   "data_id": 44972,
+   "target": "quality",
+   "name": "red_wine"
+  },
+  {
+   "task_id": 361251,
+   "data_id": 44973,
+   "target": "stab",
+   "name": "grid_stability"
+  },
+  {
+   "task_id": 361252,
+   "data_id": 44974,
+   "target": "utime",
+   "name": "video_transcoding"
+  },
+  {
+   "task_id": 361253,
+   "data_id": 44975,
+   "target": "energy_total",
+   "name": "wave_energy"
+  },
+  {
+   "task_id": 361254,
+   "data_id": 44976,
+   "target": "V22",
+   "name": "sarcos"
+  },
+  {
+   "task_id": 361255,
+   "data_id": 44977,
+   "target": "medianHouseValue",
+   "name": "california_housing"
+  },
+  {
+   "task_id": 361256,
+   "data_id": 44978,
+   "target": "usr",
+   "name": "cpu_activity"
+  },
+  {
+   "task_id": 361257,
+   "data_id": 44979,
+   "target": "price",
+   "name": "diamonds"
+  },
+  {
+   "task_id": 361258,
+   "data_id": 44980,
+   "target": "y",
+   "name": "kin8nm"
+  },
+  {
+   "task_id": 361259,
+   "data_id": 44981,
+   "target": "thetadd6",
+   "name": "pumadyn32nh"
+  },
+  {
+   "task_id": 361260,
+   "data_id": 44983,
+   "target": "SALE_PRC",
+   "name": "miami_housing"
+  },
+  {
+   "task_id": 361261,
+   "data_id": 44984,
+   "target": "wage",
+   "name": "cps88wages"
+  },
+  {
+   "task_id": 361264,
+   "data_id": 44987,
+   "target": "counts_for_sons_current_occupation",
+   "name": "socmob"
+  },
+  {
+   "task_id": 361266,
+   "data_id": 44989,
+   "target": "price",
+   "name": "kings_county"
+  },
+  {
+   "task_id": 361267,
+   "data_id": 44990,
+   "target": "total",
+   "name": "brazilian_houses"
+  },
+  {
+   "task_id": 361268,
+   "data_id": 44992,
+   "target": "FPS",
+   "name": "fps_benchmark"
+  },
+  {
+   "task_id": 361269,
+   "data_id": 44993,
+   "target": "whrswk",
+   "name": "health_insurance"
+  },
+  {
+   "task_id": 361272,
+   "data_id": 45012,
+   "target": "wage_eur",
+   "name": "fifa"
+  },
+  {
+   "task_id": 361616,
+   "data_id": 41021,
+   "target": "RS",
+   "name": "Moneyball"
+  },
+  {
+   "task_id": 361617,
+   "data_id": 44960,
+   "target": "heating_load",
+   "name": "energy_efficiency"
+  },
+  {
+   "task_id": 361618,
+   "data_id": 44962,
+   "target": "area",
+   "name": "forest_fires"
+  },
+  {
+   "task_id": 361619,
+   "data_id": 44967,
+   "target": "G3",
+   "name": "student_performance_por"
+  },
+  {
+   "task_id": 361621,
+   "data_id": 44970,
+   "target": "LC50",
+   "name": "QSAR_fish_toxicity"
+  },
+  {
+   "task_id": 361622,
+   "data_id": 44994,
+   "target": "Price",
+   "name": "cars"
+  },
+  {
+   "task_id": 361623,
+   "data_id": 45402,
+   "target": "ln_votes_pop",
+   "name": "space_ga"
+  }
+ ]
+}
