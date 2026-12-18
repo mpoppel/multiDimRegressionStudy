@@ -6,20 +6,29 @@ Encodings are RZ(x_j), so a block that is diagonal in the Z basis (a CZ ring, a 
 qubit, and a start in which every middle block is close to that is a near-no-flip start (the setting of the flip-count bound).
 
   axis register  : one qubit per feature, E_ax encodings of that feature, general SU(2) blocks (3 angles) in between, readout <Z>;
-                   a degree-E_ax Fourier series in x_j alone. Output sum_j a_j <Z_j>. Classically simple on purpose.
+                   a degree-E_ax Fourier series in x_j alone. Output sum_j <Z_j>. Classically simple on purpose.
   interaction    : n_I qubits, k features per qubit, every feature encoded exactly once (k encoding layers, aligned slots:
   register         layer t encodes feature t*n_I + i on qubit i). Hardware-efficient blocks (Rot on every qubit + CZ ring, D times)
                    before, between and after. Frequencies in {-1,0,1}^d: interactions of every order, at frequency 1 only.
-                   Readout: trainable weights on every Z_i and Z_i Z_j.
+                   Readout: Z on its first qubit (default), or trainable weights on every Z_i and Z_i Z_j (optional ablation).
   full per-feature: d qubits, feature j on qubit j, E encoding layers, hardware-efficient blocks (depth D) before, between, after;
-                   readout as above. Frequencies: the whole box {-E..E}^d.
+                   readout Z on qubit 0. Frequencies: the whole box {-E..E}^d.
+Every model's output is s * (readout) + b with a trainable scale s and offset b.
 
 Arms (model = sum of the parts listed, plus a bias):
   add    : axis register only (E_ax = 4)
   S1     : axis register (E_ax = 4) + interaction register with k = 1 (n_I = d)
-  S2     : axis register (E_ax = 4) + interaction register with k = 2 (n_I = d/2)
+  S1L    : axis register (E_ax = 4) + light-cone interaction register (added 18 Dec 2026, nb23b)
   F2, F4 : full per-feature circuit with E = 2 or 4
-The depth D of S1, S2, F2, F4 is chosen so that the parameter count is as close as possible to the budget.
+The depth D of S1, S1L, F2, F4 is chosen so that the parameter count is as close as possible to the budget.
+
+  light-cone     : d qubits, feature order[q] encoded once on qubit q; a hardware-efficient block of depth D_pre (Rot + CZ ring) before,
+  register         and D_post = 2 rounds of Rot + CZ on the open chain after; readout sum_q <Z_q>. Lemma: with one encoding layer the
+                   output term <Z_q> depends only on the features in the backward light cone of Z_q through the block after the encoding
+                   (S^dag A S with A supported on C depends only on x_C, whatever the block before). One round (Rot, then CZ) leaves Z_q
+                   on qubit q, each further round widens the cone by one qubit on each side: cone size 2 D_post - 1 = 3. So the register's
+                   frequencies are {-1,0,1}^d restricted to at most three consecutive features: neighbouring pairs and triples only.
+                   The feature order puts strongly interacting pairs next to each other (Friedman H^2 on the fit rows).
 """
 import math, time, itertools, numpy as np
 import jax, jax.numpy as jnp
@@ -49,7 +58,8 @@ def cz_ring_diag(n):
 # ----------------------------------------------------------------------------------------------------------- HEA register
 class Register:
     """n qubits; enc[l] = list of (qubit, feature) encoded in layer l (RZ); blocks of depth D before, between and after."""
-    def __init__(self, n, enc, D, d):
+    def __init__(self, n, enc, D, d, readout="z0"):
+        self.readout = readout
         self.n, self.enc, self.D, self.N = n, enc, D, 2**n
         self.L = len(enc); self.nb = self.L + 1
         self.Z = zbits(n); self.cz = cz_ring_diag(n)
@@ -58,14 +68,15 @@ class Register:
             for q, f in layer: self.A[l, f] += self.Z[:, q]                         # RZ(x) = exp(-i x Z /2): phase -x/2 * z
         self.pairs = [(i, j) for i in range(n) for j in range(i+1, n)]
         self.P_blocks = self.nb*D*n*3
-        self.P_read = n + len(self.pairs)
+        self.P_read = n + len(self.pairs) if readout == "linear" else 0
         self.P = self.P_blocks + self.P_read
     def init(self, rng, kind):
         th = rng.uniform(0, 2*np.pi, (self.nb, self.D, self.n, 3))
         if kind == "nearid" and self.nb > 2:
             th[1:-1] = rng.normal(0, 0.1, th[1:-1].shape)                          # middle blocks: small rotations (+ CZ, diagonal): near no-flip
-        w = rng.normal(0, 0.1, self.P_read)
-        return dict(th=jnp.asarray(th), w=jnp.asarray(w))
+        out = dict(th=jnp.asarray(th))
+        if self.readout == "linear": out["w"] = jnp.asarray(rng.normal(0, 0.1, self.P_read))
+        return out
     def block(self, th):                                                           # th (D, n, 3)
         U = jnp.eye(self.N, dtype=jnp.complex64)
         cz = jnp.asarray(self.cz, dtype=jnp.complex64)
@@ -81,18 +92,24 @@ class Register:
             ph = jnp.exp(-0.5j*(Xp @ jnp.asarray(self.A[l]))).astype(jnp.complex64)
             st = (st*ph) @ self.block(p["th"][l+1]).T
         pr = jnp.abs(st)**2; Z = jnp.asarray(self.Z, jnp.float32)
+        if self.readout == "z0": return pr @ Z[:, :1]
         zi = pr @ Z
         zz = jnp.stack([pr @ (Z[:, i]*Z[:, j]) for i, j in self.pairs], 1) if self.pairs else jnp.zeros((M, 0))
         return jnp.concatenate([zi, zz], 1)
-    def f(self, p, X): return self.expect(p, X) @ p["w"]
+    def f(self, p, X):
+        e = self.expect(p, X)
+        return e[:, 0] if self.readout == "z0" else e @ p["w"]
 
 class AxisRegister:
     """d independent single-qubit serial circuits, E encodings each, SU(2) blocks; output sum_j a_j <Z_j>."""
-    def __init__(self, d, E): self.d, self.E = d, E; self.P = d*(3*(E+1)+1)
+    def __init__(self, d, E, readout="z0"):
+        self.d, self.E, self.readout = d, E, readout; self.P = d*(3*(E+1)) + (d if readout == "linear" else 0)
     def init(self, rng, kind):
         th = rng.uniform(0, 2*np.pi, (self.d, self.E+1, 3))
         if kind == "nearid" and self.E > 1: th[:, 1:-1] = rng.normal(0, 0.1, th[:, 1:-1].shape)
-        return dict(th=jnp.asarray(th), a=jnp.asarray(rng.normal(0, 0.1, self.d)))
+        out = dict(th=jnp.asarray(th))
+        if self.readout == "linear": out["a"] = jnp.asarray(rng.normal(0, 0.1, self.d))
+        return out
     def f(self, p, X):
         R = rot(p["th"]).astype(jnp.complex64)                                     # (d, E+1, 2, 2)
         st = jnp.broadcast_to(R[:, 0, :, 0][None], (X.shape[0], self.d, 2))
@@ -100,7 +117,38 @@ class AxisRegister:
             st = st*rz(X).astype(jnp.complex64)                                    # (M, d, 2)
             st = jnp.einsum("dij,mdj->mdi", R[:, e+1], st)
         z = jnp.abs(st[..., 0])**2 - jnp.abs(st[..., 1])**2
-        return z @ p["a"]
+        return z @ p["a"] if self.readout == "linear" else z.sum(1)
+
+class LightConeRegister:
+    """d qubits, feature order[q] on qubit q, encoded once; block before: depth D_pre, Rot + CZ ring; block after: D_post rounds of
+    Rot + CZ on the open chain; readout sum_q <Z_q>. Interaction order at most 2 D_post - 1 (consecutive features in `order`)."""
+    def __init__(self, d, order, D_pre, D_post=2):
+        self.n, self.N, self.D_pre, self.D_post = d, 2**d, D_pre, D_post
+        self.Z = zbits(d); self.ring = cz_ring_diag(d)
+        b = (1 - self.Z)/2; ph = sum(b[:, i]*b[:, i+1] for i in range(d-1)) if d > 1 else np.zeros(self.N); self.chain = (-1.0)**ph
+        self.A = np.zeros((d, self.N))
+        for q, f in enumerate(order): self.A[f] += self.Z[:, q]
+        self.order = list(order); self.P = 3*d*(D_pre + D_post)
+    def init(self, rng, kind):                                                     # one encoding layer: no middle block, so both starts coincide
+        return dict(pre=jnp.asarray(rng.uniform(0, 2*np.pi, (self.D_pre, self.n, 3))), post=jnp.asarray(rng.uniform(0, 2*np.pi, (self.D_post, self.n, 3))))
+    def _block(self, th, diag):
+        U = jnp.eye(self.N, dtype=jnp.complex64); cz = jnp.asarray(diag, dtype=jnp.complex64)
+        for r in range(th.shape[0]):
+            K = kron_all([rot(th[r, q]) for q in range(self.n)]).astype(jnp.complex64); U = (cz[:, None]*K) @ U
+        return U
+    def f(self, p, X):
+        st = jnp.broadcast_to(self._block(p["pre"], self.ring)[:, 0], (X.shape[0], self.N))
+        st = (st*jnp.exp(-0.5j*(X @ jnp.asarray(self.A))).astype(jnp.complex64)) @ self._block(p["post"], self.chain).T
+        return (jnp.abs(st)**2) @ jnp.asarray(self.Z.sum(1), jnp.float32)
+
+def light_cone_order(H, d):
+    """feature order (a path through all features) that maximises the summed H^2 of neighbouring features; H: {(j, k): H^2}."""
+    best = (-1.0, list(range(d)))
+    for perm in itertools.permutations(range(d)):
+        if perm[0] > perm[-1]: continue                                            # a path and its reverse are the same
+        s = sum(H.get((min(a, b), max(a, b)), 0.0) for a, b in zip(perm, perm[1:]))
+        if s > best[0]: best = (s, list(perm))
+    return best[1]
 
 # ----------------------------------------------------------------------------------------------------------- arms
 def interaction_layout(d, k):
@@ -109,21 +157,27 @@ def interaction_layout(d, k):
 def perfeat_layout(d, E): return d, [[(j, j) for j in range(d)] for _ in range(E)]
 
 class Model:
-    def __init__(self, parts): self.parts = parts; self.P = sum(pt.P for pt in parts.values()) + 1
-    def init(self, rng, kind): return dict(b=jnp.zeros(()), **{k: pt.init(rng, kind) for k, pt in self.parts.items()})
-    def f(self, p, X): return p["b"] + sum(pt.f(p[k], X) for k, pt in self.parts.items())
+    """output = s * (sum of the parts' readouts) + b, with a trainable scale s and offset b (as in the synthetic multi-dim notebooks)."""
+    def __init__(self, parts): self.parts = parts; self.P = sum(pt.P for pt in parts.values()) + 2
+    def init(self, rng, kind): return dict(s=jnp.ones(()), b=jnp.zeros(()), **{k: pt.init(rng, kind) for k, pt in self.parts.items()})
+    def f(self, p, X): return p["s"]*sum(pt.f(p[k], X) for k, pt in self.parts.items()) + p["b"]
 
 E_AX = 4
-def build(arm, d, budget):
-    """the arm's model with its depth chosen so the parameter count is closest to `budget` (add ignores the budget)."""
-    ax = lambda: AxisRegister(d, E_AX)
+def build(arm, d, budget, readout="z0", order=None):
+    """the arm's model with its depth chosen so the parameter count is closest to `budget` (add ignores the budget).
+    readout "z0" (default): Z on the first qubit of each register, and the plain sum of <Z_j> over the axis register; no trainable
+    observable weights. readout "linear": trainable weights on every Z_i and Z_iZ_j (and on every axis qubit) -- an optional ablation."""
+    ax = lambda: AxisRegister(d, E_AX, readout)
     if arm == "add": return Model(dict(ax=ax())), 0
     if arm in ("S1", "S2"):
         nI, enc = interaction_layout(d, 1 if arm == "S1" else 2)
-        mk = lambda D: Model(dict(ax=ax(), it=Register(nI, enc, D, d)))
+        mk = lambda D: Model(dict(ax=ax(), it=Register(nI, enc, D, d, readout)))
+    elif arm == "S1L":
+        order = list(range(d)) if order is None else order
+        mk = lambda D: Model(dict(ax=ax(), lc=LightConeRegister(d, order, D)))
     elif arm in ("F2", "F4"):
         n, enc = perfeat_layout(d, int(arm[1]))
-        mk = lambda D: Model(dict(fp=Register(n, enc, D, d)))
+        mk = lambda D: Model(dict(fp=Register(n, enc, D, d, readout)))
     else: raise ValueError(arm)
     D = min(range(1, 40), key=lambda D: abs(mk(D).P - budget)); return mk(D), D
 

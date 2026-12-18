@@ -52,10 +52,10 @@ def load_frame(task):
     return b.data, pd.to_numeric(b.target, errors="coerce")
 
 # ---------------------------------------------------------------------------------------------------- preprocessing
-def prepare(X, y, d, split, n_max=3000, xrange=0.5, min_unique=3, max_missing=0.1):
+def prepare(X, y, d, split, n_max=3000, xrange=0.5, min_unique=3, max_missing=0.1, select="mi"):
     """Rules fixed before any run: numeric features only; drop features with > 10 % missing values or fewer than 3 distinct values;
     drop rows with any remaining missing value; random split (seeded by `split`) into at most n_max training and n_max test rows
-    (70/30 when the data are smaller); top-d features by mutual information on the training rows; quantile map to [-pi*xrange, pi*xrange]
+    (70/30 when the data are smaller); top-d features by mutual information on the training rows (select="trees" or "random": controls); quantile map to [-pi*xrange, pi*xrange]
     fitted on the training rows; target standardised with training statistics. Returns None if fewer than d features qualify."""
     from sklearn.feature_selection import mutual_info_regression
     X = X.apply(pd.to_numeric, errors="coerce") if X.dtypes.apply(lambda t: t == object).any() else X
@@ -66,6 +66,13 @@ def prepare(X, y, d, split, n_max=3000, xrange=0.5, min_unique=3, max_missing=0.
     n = len(y); n_tr = min(n_max, int(0.7*n)); n_te = min(n_max, n - n_tr)
     idx = np.random.default_rng([22, split]).permutation(n); tr, te = idx[:n_tr], idx[n_tr:n_tr+n_te]
     mi = mutual_info_regression(X[tr], y[tr], random_state=0); cols = np.argsort(-mi)[:d]
+    if select == "trees":      # control: importance of an extremely randomised forest, which credits features that act through interactions
+        from sklearn.ensemble import ExtraTreesRegressor
+        imp = ExtraTreesRegressor(n_estimators=200, min_samples_leaf=5, n_jobs=-1, random_state=0).fit(X[tr], y[tr]).feature_importances_
+        cols = np.argsort(-imp)[:d]
+    elif select == "random":   # control: d features drawn at random (seeded by the split)
+        cols = np.sort(np.random.default_rng([2207, split]).choice(X.shape[1], d, replace=False))
+    elif select != "mi": raise ValueError(select)
     def qmap(col, ref):
         s = np.sort(ref); q = np.searchsorted(s, col, side="right")/len(s); return (2*np.clip(q, 0.5/len(s), 1-0.5/len(s)) - 1)*np.pi*xrange
     Z = np.stack([qmap(X[:, j], X[tr, j]) for j in cols], 1); mu, sd = y[tr].mean(), y[tr].std()
@@ -92,7 +99,8 @@ class BoxRidge:
             for i, lam in enumerate(self.LAMS): errs[i] += np.sum((Ap @ (Vb/(np.maximum(ev, 0) + lam*ntr)) - self.y[p])**2)
         lam = self.LAMS[int(np.argmin(errs))]
         ev, V = np.linalg.eigh(self.G[np.ix_(c, c)]); W = V @ ((V.T @ self.b[c])/(np.maximum(ev, 0) + lam*self.n))
-        return dict(n_coeff=len(c), r2_test=float(r2(self.yt, self.At[:, c] @ W)), r2_train=float(r2(self.y, self.A[:, c] @ W)), lam=lam)
+        cv_r2 = float(1 - errs.min()/np.sum((self.y - self.y.mean())**2))        # 5-fold CV on the training rows only
+        return dict(n_coeff=len(c), r2_test=float(r2(self.yt, self.At[:, c] @ W)), r2_train=float(r2(self.y, self.A[:, c] @ W)), lam=lam, cv_r2=cv_r2)
 
 def families(E, d):
     """(family, parameter, frequency mask) for every nested set of the box; the box itself is ('box', E)."""
